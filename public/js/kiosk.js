@@ -56,3 +56,19 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "f" && !e.target.matches("input,select,textarea")) { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); }
   if (e.key === "Escape") document.dispatchEvent(new CustomEvent("kiosk-home"));
 });
+// Keep the speaker awake (owner, 29 Nov 2026: with an outside speaker every sound came out chopped, "block block block").
+// The kiosk's sounds are short clips with silence between them; an outside speaker or its connection goes to sleep in the
+// silence and wakes late, so the start of each clip is lost. From the first touch the page plays a steady tone far too low
+// and too quiet to hear (25 Hz, about 60 dB down), so the sound output never closes. Station off switch: localStorage wf_awake = "off".
+{
+  let ctx = null;
+  const wake = () => {
+    if (localStorage.getItem("wf_awake") === "off") return;
+    try {
+      if (!ctx) { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; ctx = new AC(); const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 25; g.gain.value = .001; o.connect(g); g.connect(ctx.destination); o.start(); K.awake = ctx; }
+      if (ctx.state !== "running") ctx.resume().catch(() => {});
+    } catch {}
+  };
+  document.addEventListener("pointerdown", wake, true); document.addEventListener("keydown", wake, true);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && ctx) wake(); });
+}

@@ -335,6 +335,8 @@ br.up, .up-only, .up-in { display:none; }
 /* mic check · pill grows with its text */
 #mic-pill { width:auto !important; left:50% !important; transform:translateX(-50%); padding:0 calc(30 * var(--u)); }
 #mic-pill.heard-ok { border-color:#29C9E0; }
+#s-code .msg.fun { color:#1F1A1A !important; background:#FFC72C; border-radius:999px; left:50% !important; width:max-content !important; max-width:calc(1040 * var(--u)); transform:translateX(-50%); padding:calc(8 * var(--u)) calc(30 * var(--u)); margin-top:calc(-8 * var(--u)); box-shadow:0 calc(5 * var(--u)) 0 rgba(0,0,0,.18); z-index:3; } #s-code .msg.fun:empty { display:none; }
+.funpill { position:absolute; left:50%; transform:translateX(-50%); top:calc(655 * var(--u)); width:max-content; max-width:calc(1020 * var(--u)); padding:calc(16 * var(--u)) calc(34 * var(--u)); border-radius:999px; background:#FFC72C; color:#1F1A1A; font:600 calc(30 * var(--u))/1.2 Poppins, sans-serif; text-align:center; box-shadow:0 calc(8 * var(--u)) 0 rgba(0,0,0,.18); } .funpill[hidden] { display:none; } .funpill b { font-weight:800; }
 
 /* ===== craft layer: blush wedges, halftone corners, paper grain ===== */
 .decor { position:absolute; inset:0; z-index:1; pointer-events:none; overflow:hidden; }
@@ -695,6 +697,7 @@ body.tt4 .idle .h1 .amp, body.tt4 .idle .h1 .red { color:#FFC72C !important; tex
     <div class="crow sub2"><span style="display:inline-block" data-fit="900" data-fs="34" data-pfit="980" data-pfs="64"><span class="wide-in">When the count hits zero, scream <b>“WENDY’S!”</b></span><span class="up-in">On zero, shout <b>WENDY’S</b> as loud as you can.</span></span></div>
     <canvas class="abs" id="wave-ready"></canvas>
     <div class="pillx ok" id="mic-pill"><span class="dot"></span><span id="mic-status">Checking microphone…</span></div>
+    <div class="funpill" id="fun-pill" hidden>You’ve already won your reward. <b>This one is just for fun!</b></div>
     <button class="btn" id="go">Let’s go</button>
   </div></section>
 
@@ -1223,15 +1226,16 @@ body.tt4 .idle .h1 .amp, body.tt4 .idle .h1 .red { color:#FFC72C !important; tex
     if (lookup.busy) return; lookup.busy = true; try { await lookup1(code); } finally { lookup.busy = false; }
   }
   async function lookup1(code) {
-    $("code-msg").textContent = "Looking up…";
+    $("code-msg").classList.remove("fun"); $("code-msg").textContent = "Looking up…";
     if (Date.now() < lookup.lockUntil) { $("code-msg").textContent = "Too many wrong codes. Please wait a moment, or ask our crew."; shakeBoxes(); return; }
     try {
       if (code === lookup.lastBad) { $("code-msg").textContent = lookup.lastMsg; shakeBoxes(); return; }   // the same wrong code tapped again counts once
       const g = await K.api("/api/kiosk/lookup", { code }, 12000); if (!$("s-code").classList.contains("on")) return;   // a late answer must not move a kiosk that has gone back to the start
       guest = g; lookup.bad = 0;
-      if (guest.winner) { $("code-msg").textContent = `${guest.firstName}, you’re already a winner! One reward per guest.`; shakeBoxes(); return; }
       if (guest.screamsLeft <= 0) { $("code-msg").textContent = `${guest.firstName} has already used their attempt${guest.alreadyWon ? " (and won!)" : ""}.`; shakeBoxes(); return; }
-      $("r-name").textContent = guest.firstName; mode = "ready"; $("mic-pill").classList.remove("heard-ok"); K.show("s-ready"); if (await startAudio()) { $("mic-status").textContent = "Mic connected · say “Hello”"; SFX.mic(); } resetVoiceCheck(); K.resetIdle(90000, goIdle);
+      // a guest who already holds a reward is told so, in yellow, and then plays on for fun (owner, 29 Nov 2026)
+      if (guest.winner) { $("code-msg").textContent = `${guest.firstName}, you’ve already won! You can still play for fun.`; $("code-msg").classList.add("fun"); await new Promise((r) => setTimeout(r, 2600)); if (!$("s-code").classList.contains("on") || guest !== g) return; $("code-msg").classList.remove("fun"); $("code-msg").textContent = ""; }
+      $("r-name").textContent = guest.firstName; $("fun-pill").hidden = !guest.winner; mode = "ready"; $("mic-pill").classList.remove("heard-ok"); K.show("s-ready"); if (await startAudio()) { $("mic-status").textContent = "Mic connected · say “Hello”"; SFX.mic(); } resetVoiceCheck(); K.resetIdle(90000, goIdle);
     } catch (e) { if (!$("s-code").classList.contains("on")) return; $("code-msg").textContent = e.message; shakeBoxes(); if (e.status !== 404) return;   // a slow network is not a wrong code
       lookup.lastBad = code; lookup.lastMsg = e.message; lookup.bad = (lookup.bad || 0) + 1;
       if (lookup.bad >= 3) { lookup.bad = 0; lookup.lockUntil = Date.now() + 30000; $("code-msg").textContent = "Too many wrong codes. Try again in 30 seconds, or ask our crew."; } }   // three wrong codes lock the pad for half a minute
@@ -1354,7 +1358,7 @@ body.tt4 .idle .h1 .amp, body.tt4 .idle .h1 .red { color:#FFC72C !important; tex
     if (wn) { const pz = prizeText(r.coupon.label); $("wn-big").textContent = $("wn-chip").textContent = pz.big; $("wn-line").textContent = $("wn-line2").textContent = pz.line; $("wn-code").textContent = r.coupon.code; $("wn-score").textContent = Math.round(+r.score || 0); $("wn-qr").src = `/api/qr?text=${encodeURIComponent(r.profileUrl)}`; restart($("win-new"), "go"); fitWin(); }
     if (r.won) {
       $("res-title").textContent = r.couponPoolEmpty ? "You beat the meter!" : "You brought the loud.";
-      renderDetail(r.couponPoolEmpty ? "You won! The reward pool is empty, so please see a host." : "Fresh, never frozen. Just like that scream.", r);
+      renderDetail(r.couponPoolEmpty ? "You won! The reward pool is empty, so please see a host." : r.forFun ? "That one was just for fun. Your reward is already on your phone." : "Fresh, never frozen. Just like that scream.", r);
       if (r.coupon) { $("res-code").textContent = r.coupon.code; $("res-label").textContent = r.coupon.label; }
       $("qr-label").innerHTML = "Save your<br>reward";
       $("flash").classList.remove("go"); void $("flash").offsetWidth; $("flash").classList.add("go"); winShow(wn); SFX.win(); sayPreset("win", wn ? 3200 : 2300);

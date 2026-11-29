@@ -30,9 +30,8 @@ const clawSettings = () => ({ ...config.claw, ...getSetting("claw", {}) });
 // Coupon pace (owner, 28 Nov 2026). The coupons must last to the end of the event, so only so many go out in one clock hour (Sri Lanka time).
 // Once the hour's share is won, or the pool is empty, the games get harder until the next hour: Scream & Win is marked on a tougher loudness scale
 // and Wendy's Claw gets a shorter clock. Nothing on the screens changes otherwise. Test codes are never affected.
-// One reward per guest (owner, 28 Nov 2026): a guest who holds a coupon from either game cannot play Scream & Win or Wendy's Claw again. Roast Me stays open.
+// One reward per guest (owner, 28 and 29 Nov 2026): a guest who holds a coupon from either game may still play the other game, for fun: a win there gives no second coupon.
 const hasReward = (p) => !isDemo(p) && !!db.prepare("SELECT 1 FROM coupons WHERE claimed_by = ? LIMIT 1").get(p.id);
-const WON_ALREADY = "You’re already a winner! One reward per guest.";
 const paceSettings = () => ({ ...config.pace, ...getSetting("pace", {}) });
 const hourStart = () => new Date(Math.floor((Date.now() + 19800000) / 3600000) * 3600000 - 19800000).toISOString().slice(0, 19).replace("T", " ");
 const paceState = () => {
@@ -265,7 +264,7 @@ app.post("/api/kiosk/lookup", requirePin("kiosk"), (req, res) => {
     roastsUsed: isDemo(p) ? 0 : roasts.length, roastsLeft: isDemo(p) ? 1 : Math.max(0, roastSettings().attemptsPerPerson - roasts.length),
     clawsUsed: isDemo(p) ? 0 : clawsFor.all(p.id).length, clawsLeft: isDemo(p) ? 1 : Math.max(0, clawSettings().attemptsPerPerson - clawsFor.all(p.id).length),
     alreadyWon: !isDemo(p) && screams.some((s) => s.won), winner: hasReward(p), profileUrl: profileUrl(p),
-    ...(!isDemo(p) && paceState().full ? { tune: { durationMs: Math.max(1000, Number(paceSettings().clawMs) || 2000) } } : {}),   // Wendy's Claw: this round's clock (coupon pace)
+    ...(!isDemo(p) && !hasReward(p) && paceState().full ? { tune: { durationMs: Math.max(1000, Number(paceSettings().clawMs) || 2000) } } : {}),   // Wendy's Claw: this round's clock (coupon pace)
   });
 });
 
@@ -298,12 +297,12 @@ app.post("/api/kiosk/scream", requirePin("kiosk"), async (req, res) => {
   if (!p) return res.status(404).json({ error: "code not found" });
   const s = screamSettings();
   const used = screamsFor.all(p.id);
-  if (hasReward(p)) return res.status(409).json({ error: WON_ALREADY, winner: true });
   if (!isDemo(p) && used.length >= s.attemptsPerPerson) return res.status(409).json({ error: "No attempts left for this guest", attempts: used.length });
 
   let { loud, acc, score, won, reason } = judgeScream({ peakDb, sustainedDb, transcript, accuracyOverride, ambientDb }, s);
   // The hour's coupons are all won (or none are left): the loudness is marked on the tougher scale, so this shout lands just under the line.
-  if (won && !isDemo(p) && paceState().full) {
+  const already = hasReward(p);
+  if (won && !isDemo(p) && !already && paceState().full) {
     loud = Math.max(0, (s.minLoud ?? 60) - 2 - Math.floor(Math.random() * 6)); score = Math.round(loud * s.loudWeight + acc * s.accWeight); won = false; reason = "quiet";
     try { speechLog = JSON.stringify({ paced: 1, ...(speech && typeof speech === "object" ? speech : {}) }).slice(0, 800); } catch {}
     console.log("Coupon pace: a scream was marked on the tougher scale");
@@ -312,7 +311,7 @@ app.post("/api/kiosk/scream", requirePin("kiosk"), async (req, res) => {
   let coupon = null;
   if (won && isDemo(p)) {   // our test codes never take a real coupon from the pool: they get a made-up one with a real prize name
     coupon = { id: null, code: "TEST" + String(Math.floor(Math.random() * 90000) + 10000), label: db.prepare("SELECT label FROM coupons WHERE claimed_by IS NULL ORDER BY id LIMIT 1").get()?.label || null };
-  } else if (won) {
+  } else if (won && !already) {
     coupon = db.prepare("SELECT * FROM coupons WHERE claimed_by IS NULL ORDER BY id LIMIT 1").get();
     if (coupon && coupon.id) db.prepare("UPDATE coupons SET claimed_by = ?, claimed_at = datetime('now'), activity = 'scream' WHERE id = ?").run(p.id, coupon.id);
   }
@@ -323,6 +322,7 @@ app.post("/api/kiosk/scream", requirePin("kiosk"), async (req, res) => {
   const t = templates(p.lang);
   const label = coupon?.label || couponSettings().valueLabel;
   if (won && coupon) sendSms(p.phone, t.win(first, coupon.code, label, profileUrl(p)), "win");
+  else if (won && already) {}   // played for fun: they already have their reward and its message
   else if (won && !coupon) sendSms(p.phone, t.win(first, "(pending)", "please see a host", profileUrl(p)), "win");
   else sendSms(p.phone, t.lose(first, profileUrl(p)), "lose");
 
@@ -342,7 +342,7 @@ app.post("/api/kiosk/scream", requirePin("kiosk"), async (req, res) => {
 
   res.json({
     attemptId: info.lastInsertRowid, name: first, score, loudness: loud, accuracy: acc, threshold: s.threshold, minLoud: s.minLoud, minAcc: s.minAcc, reason, won, sass, sassAudio,
-    coupon: coupon ? { code: coupon.code, label } : null, couponPoolEmpty: won && !coupon,
+    coupon: coupon ? { code: coupon.code, label } : null, couponPoolEmpty: won && !coupon && !already, forFun: already,
     profileUrl: profileUrl(p), attemptsLeft: isDemo(p) ? 1 : Math.max(0, s.attemptsPerPerson - used.length - 1),
   });
 });
@@ -352,18 +352,18 @@ app.post("/api/kiosk/claw", requirePin("kiosk"), (req, res) => {
   const { code, matched, won, msLeft, tookMs, station } = req.body || {};
   const p = participantByCode.get(String(code || "").toUpperCase());
   if (!p) return res.status(404).json({ error: "code not found" });
-  if (hasReward(p)) return res.status(409).json({ error: WON_ALREADY, winner: true });
+  const already = hasReward(p);
   if (!isDemo(p) && clawsFor.all(p.id).length >= clawSettings().attemptsPerPerson) return res.status(409).json({ error: "This guest has already played" });
   const m = clamp(Math.round(Number(matched) || 0), 0, 3), w = m === 3 && !!won;
   // A full order inside the time wins a coupon from the same pool as Scream & Win (owner, Nov 2026). Test codes get a made-up one.
   let coupon = null;
   if (w && isDemo(p)) coupon = { id: null, code: "TEST" + String(Math.floor(Math.random() * 90000) + 10000), label: db.prepare("SELECT label FROM coupons WHERE claimed_by IS NULL ORDER BY id LIMIT 1").get()?.label || null };
-  else if (w) { coupon = db.prepare("SELECT * FROM coupons WHERE claimed_by IS NULL ORDER BY id LIMIT 1").get(); if (coupon) db.prepare("UPDATE coupons SET claimed_by = ?, claimed_at = datetime('now'), activity = 'claw' WHERE id = ?").run(p.id, coupon.id); }
+  else if (w && !already) { coupon = db.prepare("SELECT * FROM coupons WHERE claimed_by IS NULL ORDER BY id LIMIT 1").get(); if (coupon) db.prepare("UPDATE coupons SET claimed_by = ?, claimed_at = datetime('now'), activity = 'claw' WHERE id = ?").run(p.id, coupon.id); }
   const info = db.prepare("INSERT INTO claw_attempts(participant_id, matched, won, ms_left, took_ms, station, coupon_id) VALUES (?,?,?,?,?,?,?)").run(p.id, m, w ? 1 : 0, clamp(Math.round(Number(msLeft) || 0), 0, 600000), clamp(Math.round(Number(tookMs) || 0), 0, 600000), station ? String(station).slice(0, 40) : null, coupon?.id || null);
   const label = coupon?.label || couponSettings().valueLabel, first = p.name.split(" ")[0];
   if (w && coupon) sendSms(p.phone, templates(p.lang).win(first, coupon.code, label, profileUrl(p)), "win");
-  else if (w) sendSms(p.phone, templates(p.lang).win(first, "(pending)", "please see a host", profileUrl(p)), "win");
-  res.json({ ok: true, id: info.lastInsertRowid, matched: m, won: w, coupon: coupon ? { code: coupon.code, label } : null, couponPoolEmpty: w && !coupon, profileUrl: profileUrl(p) });
+  else if (w && !already) sendSms(p.phone, templates(p.lang).win(first, "(pending)", "please see a host", profileUrl(p)), "win");
+  res.json({ ok: true, id: info.lastInsertRowid, matched: m, won: w, coupon: coupon ? { code: coupon.code, label } : null, couponPoolEmpty: w && !coupon && !already, forFun: already, profileUrl: profileUrl(p) });
 });
 
 // Waiting-screen lines about this guest's photo, asked for alongside the roast. Stores nothing; always answers 200.

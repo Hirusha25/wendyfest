@@ -264,6 +264,7 @@ app.post("/api/kiosk/lookup", requirePin("kiosk"), (req, res) => {
     roastsUsed: isDemo(p) ? 0 : roasts.length, roastsLeft: isDemo(p) ? 1 : Math.max(0, roastSettings().attemptsPerPerson - roasts.length),
     clawsUsed: isDemo(p) ? 0 : clawsFor.all(p.id).length, clawsLeft: isDemo(p) ? 1 : Math.max(0, clawSettings().attemptsPerPerson - clawsFor.all(p.id).length),
     alreadyWon: !isDemo(p) && screams.some((s) => s.won), winner: hasReward(p), profileUrl: profileUrl(p),
+    codesOut: !isDemo(p) && !hasReward(p) && paceState().left <= 0,   // every coupon is given: Wendy's Claw says so before the round (owner, 29 Nov 2026)
     ...(!isDemo(p) && !hasReward(p) && paceState().full ? { tune: { durationMs: Math.max(1000, Number(paceSettings().clawMs) || 2000) } } : {}),   // Wendy's Claw: this round's clock (coupon pace)
   });
 });
@@ -362,7 +363,7 @@ app.post("/api/kiosk/claw", requirePin("kiosk"), (req, res) => {
   const info = db.prepare("INSERT INTO claw_attempts(participant_id, matched, won, ms_left, took_ms, station, coupon_id) VALUES (?,?,?,?,?,?,?)").run(p.id, m, w ? 1 : 0, clamp(Math.round(Number(msLeft) || 0), 0, 600000), clamp(Math.round(Number(tookMs) || 0), 0, 600000), station ? String(station).slice(0, 40) : null, coupon?.id || null);
   const label = coupon?.label || couponSettings().valueLabel, first = p.name.split(" ")[0];
   if (w && coupon) sendSms(p.phone, templates(p.lang).win(first, coupon.code, label, profileUrl(p)), "win");
-  else if (w && !already) sendSms(p.phone, templates(p.lang).win(first, "(pending)", "please see a host", profileUrl(p)), "win");
+  // No coupons left: the screen says the codes are all gone, and no "see a host" text is sent (owner, 29 Nov 2026).
   res.json({ ok: true, id: info.lastInsertRowid, matched: m, won: w, coupon: coupon ? { code: coupon.code, label } : null, couponPoolEmpty: w && !coupon && !already, forFun: already, profileUrl: profileUrl(p) });
 });
 
